@@ -1,0 +1,5 @@
+pr: 1
+entries:
+  - category: feature
+    text: Users can opt into an experimental A3 snapshot worker for same-process sleep and staged wake-up on a single host. It requires matching experimental user-space driver, Runtime and communication libraries and an independent device observer.
+    hardware: [A3]
