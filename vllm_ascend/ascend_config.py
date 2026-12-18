@@ -422,6 +422,7 @@ class RlConfig:
 
     enabled: bool = False
     sleep_mode_extra_cleanup: bool = False
+    snapshot_directory: str | None = None
     enable_training_consistency: bool = False
     enable_batch_invariant: bool = False
 

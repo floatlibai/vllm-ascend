@@ -67,3 +67,68 @@ def test_level_two_passes_discardable_storages(worker):
     worker.sleep(level=2)
 
     worker.sleep_mode_backend.suspend.assert_called_once_with(expected)
+
+
+def test_snapshot_requires_valid_update_before_kv(monkeypatch):
+    from vllm_ascend.worker.snapshot_worker import SnapshotWorker
+    from vllm_ascend.worker.worker import NPUWorker
+
+    worker = SnapshotWorker.__new__(SnapshotWorker)
+    worker._stage = "asleep"
+    worker._needs_weights = True
+    worker._restore = MagicMock()
+    kv = MagicMock()
+    monkeypatch.setattr(NPUWorker, "wake_up", kv)
+    with pytest.raises(RuntimeError, match="complete a weight update"):
+        worker.wake_up()
+    worker._restore.assert_not_called()
+    with pytest.raises(RuntimeError, match="restore weights once"):
+        worker.wake_up(["kv_cache"])
+    worker.wake_up(["weights"])
+    worker._restore.assert_called_once()
+    with pytest.raises(RuntimeError, match="restore weights once"):
+        worker.wake_up(["weights"])
+    monkeypatch.setattr(NPUWorker, "reload_weights", MagicMock(side_effect=ValueError("bad weights")))
+    with pytest.raises(ValueError, match="bad weights"):
+        worker.reload_weights()
+    with pytest.raises(RuntimeError, match="complete a weight update"):
+        worker.wake_up(["kv_cache"])
+    kv.assert_not_called()
+    monkeypatch.setattr(NPUWorker, "reload_weights", MagicMock())
+    worker.reload_weights()
+    worker.wake_up(["kv_cache"])
+    kv.assert_called_once_with(["kv_cache"])
+    assert worker._stage == "active"
+
+
+def test_snapshot_restore_failure_is_terminal(tmp_path):
+    from vllm_ascend.worker.snapshot_worker import SnapshotWorker
+
+    worker = SnapshotWorker.__new__(SnapshotWorker)
+    worker._stage = "asleep"
+    worker._control = SimpleNamespace(root=tmp_path)
+    worker._restore = MagicMock(side_effect=RuntimeError("injected failure"))
+    with pytest.raises(RuntimeError, match="injected failure"):
+        worker.wake_up()
+    assert (tmp_path / "failed").exists()
+    with pytest.raises(RuntimeError, match="invalid snapshot"):
+        worker.wake_up()
+    worker._restore.assert_called_once()
+
+
+def test_snapshot_directory_exclusive(tmp_path):
+    from vllm_ascend.worker.snapshot_worker import _Coordinator
+
+    tmp_path.chmod(0o700)
+    with pytest.raises(ValueError, match="fresh observer"):
+        _Coordinator(str(tmp_path), 1, 0)
+    (tmp_path / "ok").touch()
+    _Coordinator(str(tmp_path), 1, 0)
+    with pytest.raises(FileExistsError):
+        _Coordinator(str(tmp_path), 1, 0)
+    (tmp_path / "ready-1").touch()
+    with pytest.raises(ValueError, match="fresh observer"):
+        _Coordinator(str(tmp_path), 1, 0)
+    tmp_path.chmod(0o755)
+    with pytest.raises(ValueError, match="private"):
+        _Coordinator(str(tmp_path), 1, 0)
