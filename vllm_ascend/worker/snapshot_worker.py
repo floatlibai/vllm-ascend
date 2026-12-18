@@ -28,7 +28,12 @@ class _Coordinator:
         info = self.root.stat()
         if not self.root.is_absolute() or info.st_uid != os.geteuid() or info.st_mode & 0o077 or self.root.is_symlink():
             raise ValueError("snapshot_directory must be private, owned by this user and absolute")
-        if not 0 <= rank < width or not (self.root / "ok").is_file() or (self.root / "ready-1").exists():
+        if (
+            not 0 <= rank < width
+            or not (self.root / "ok").is_file()
+            or not (self.root / "recheck-v1").is_file()
+            or (self.root / "ready-1").exists()
+        ):
             raise ValueError("snapshot requires a fresh observer and one local worker per rank")
         (self.root / f"participant-{rank}").touch(exist_ok=False)
         self.rank = rank
@@ -37,9 +42,11 @@ class _Coordinator:
 
     def wait(self, paths: list[Path]) -> None:
         deadline = time.monotonic() + 180
-        while not all(p.is_file() for p in paths):
+        while True:
             if (self.root / "failed").exists() or time.monotonic() >= deadline:
                 raise RuntimeError("device snapshot coordination failed")
+            if all(p.is_file() for p in paths):
+                return
             time.sleep(0.01)
 
     def barrier(self, phase: str) -> None:
@@ -52,6 +59,12 @@ class _Coordinator:
     def release(self) -> None:
         (self.root / f"closed-{self.sequence}-{self.rank}").touch(exist_ok=False)
         self.wait([self.root / f"ready-{self.sequence}"])
+
+    def reclaim(self) -> None:
+        # A ready marker only proves the earlier sleep completed. Request
+        # another physical check after the scheduler has recalled the loan.
+        (self.root / f"recall-{self.sequence}-{self.rank}").touch(exist_ok=False)
+        self.wait([self.root / f"returned-{self.sequence}"])
 
     def exchange(self, key, rank, size, buf, n, _):
         # Never propagate a Python exception across the callback boundary.
@@ -172,6 +185,7 @@ class SnapshotWorker(NPUWorker):
         self._stage = "asleep"
 
     def _restore(self):
+        self._control.reclaim()
         self._call(self._acl.aclrtSnapShotProcessRestore, os.getpid(), ctypes.byref(self._full))
         self._call(self._acl.aclrtSnapShotProcessUnlock, os.getpid(), None)
         if self._comm:

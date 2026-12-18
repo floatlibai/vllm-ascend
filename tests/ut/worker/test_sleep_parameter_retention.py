@@ -123,6 +123,9 @@ def test_snapshot_directory_exclusive(tmp_path):
     with pytest.raises(ValueError, match="fresh observer"):
         _Coordinator(str(tmp_path), 1, 0)
     (tmp_path / "ok").touch()
+    with pytest.raises(ValueError, match="fresh observer"):
+        _Coordinator(str(tmp_path), 1, 0)
+    (tmp_path / "recheck-v1").touch()
     _Coordinator(str(tmp_path), 1, 0)
     with pytest.raises(FileExistsError):
         _Coordinator(str(tmp_path), 1, 0)
@@ -132,3 +135,24 @@ def test_snapshot_directory_exclusive(tmp_path):
     tmp_path.chmod(0o755)
     with pytest.raises(ValueError, match="private"):
         _Coordinator(str(tmp_path), 1, 0)
+
+
+def test_snapshot_recall_rejects_failed_observer(tmp_path):
+    from vllm_ascend.worker.snapshot_worker import SnapshotWorker, _Coordinator
+
+    tmp_path.chmod(0o700)
+    (tmp_path / "ok").touch()
+    (tmp_path / "recheck-v1").touch()
+    worker = SnapshotWorker.__new__(SnapshotWorker)
+    worker._control = _Coordinator(str(tmp_path), 1, 0)
+    worker._control.sequence = 1
+    worker._stage = "asleep"
+    worker._call = MagicMock()
+    (tmp_path / "ready-1").touch()
+    (tmp_path / "returned-1").touch()
+    (tmp_path / "failed").touch()
+    with pytest.raises(RuntimeError, match="coordination failed"):
+        worker.wake_up()
+    assert worker._stage == "failed"
+    assert (tmp_path / "recall-1-0").exists()
+    worker._call.assert_not_called()
